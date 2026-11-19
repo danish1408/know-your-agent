@@ -2,6 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-anomaly%20detection-green)
+![cryptography](https://img.shields.io/badge/cryptography-Ed25519%20mandates-blue)
 ![Tested](https://img.shields.io/badge/all%20scripts-runnable-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)
 
@@ -42,6 +43,7 @@ stop the tricked brain from moving money outside its mandate.
 | File | What it shows |
 |---|---|
 | `toy_agent.py` | A minimal AI agent: goal → **think / act / observe** loop. The thing the guard protects. |
+| `mandate.py` | **The mandate as a real signed credential** (Ed25519). The scoped authority is cryptographically signed by the user, so a hijacked agent cannot raise its own limits — changing any field breaks the signature. This is the tamper-evident version of the plain object `slice1` uses, and the same idea AP2 standardises as a *verifiable digital credential*. |
 | `slice1_mandate_guard.py` | **Mandate + scope guard.** Deterministic checks (identity, category, payee, per-payment cap, budget) → **approve / step-up / block**, with a reason. |
 | `slice2_hijack_and_guard.py` | A **prompt-injection hijack**: a poisoned web page talks the agent into paying a scammer. Run with the guard off (money lost) vs on (blocked). |
 | `slice2_redteam_harness.py` | A **battery of attacks + legitimate traffic**, scored honestly — including attacks the scope guard *cannot* catch. |
@@ -49,7 +51,8 @@ stop the tricked brain from moving money outside its mandate.
 | `slice4_synthetic_and_model.py` | An **unsupervised ML anomaly model** trained on *normal* payments only — detecting fraud with **no fraud labels and no real attack data**. |
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt     # mandate.py needs `cryptography`; the ML slices need numpy + scikit-learn
+python mandate.py                     # the signed mandate: tamper / forgery / expiry all rejected
 python slice2_redteam_harness.py      # the honest baseline scorecard
 python slice3_risk_guard.py           # before/after with the risk layer
 python slice4_synthetic_and_model.py  # ML on synthetic data
@@ -58,6 +61,24 @@ python slice4_synthetic_and_model.py  # ML on synthetic data
 ---
 
 ## Results (honest, reproducible)
+
+### Foundation — the signed mandate (`mandate.py`)
+
+A mandate is only trustworthy if the agent cannot edit it. `mandate.py` makes the mandate
+a **cryptographically signed, tamper-evident credential**: the user signs it with an
+Ed25519 private key, and the guard verifies it with the user's public key *before* trusting
+a single field. Any change breaks the signature.
+
+| Scenario | Result |
+|---|---|
+| Genuine mandate, checked by the guard | ✅ verifies |
+| Hijacked agent raises its own cap £500 → £5,000 | ❌ signature invalid — **tampering caught** |
+| Attacker self-signs their own £5,000 mandate | ❌ signature invalid — **forgery caught** |
+| Correctly signed but expired mandate | ❌ rejected — **expiry enforced** |
+
+The signature establishes **integrity** (nothing was changed) and **issuer identity** (the
+real user granted it) at once. This is the object the scope guard (`slice1`) should verify
+*first*, before any of its checks run.
 
 ### Slice 2 — red-team the deterministic guard
 
@@ -108,13 +129,15 @@ general anomaly model dilutes a single off-axis signal.
 
 No single technique catches everything, and that is the architecture, not a failure:
 
+- **Cryptographic primitives** own *authenticity and integrity* — a signed mandate proves
+  who granted the authority and that it was not altered (`mandate.py`).
 - **Deterministic rules** own the *exact and countable* — scope, caps, identity,
   duplicates, velocity. Cheap, provable, explainable (what a regulator wants first).
 - **ML anomaly detection** owns the *fuzzy and behavioural* — amount-vs-baseline, novelty
   — that is hard to threshold by hand, and it needs only *normal* data to learn.
 
-Slice 3's rules and slice 4's model are **complementary layers**, not competitors.
-Knowing *when not to use ML* (a one-line duplicate rule beats a model) is part of the point.
+These are **complementary layers**, not competitors. Knowing *when not to use ML*
+(a one-line duplicate rule beats a model) is part of the point.
 
 ---
 
@@ -126,8 +149,11 @@ Knowing *when not to use ML* (a one-line duplicate rule beats a model) is part o
 - **The attacks in slice 4 are synthetic** — patterns I chose — so the model proves the
   *machinery* works, not robustness to novel real-world attacks. Real agent telemetry is the
   asset that only accumulates in production.
-- **Scope state is in-memory and single-mandate**; a production guard needs persistence,
-  many agents/mandates, cryptographic agent identity, and an agent registry to check against.
+- **The mandate is signed, but the agent is not yet.** `mandate.py` proves the *mandate* is
+  genuine and unaltered, but not that the agent *presenting* it is the subject it names — a
+  stolen signed mandate would still verify. Closing that needs **agent identity with
+  proof-of-possession** (the agent holds its own key and proves it), plus persistence, many
+  agents/mandates, and an **agent registry** to check against. That is the next layer.
 - The `risk_score()` function is deliberately simple statistics — it is the slot where a
   trained model drops in (slice 4 is the first step).
 
@@ -137,6 +163,8 @@ Knowing *when not to use ML* (a one-line duplicate rule beats a model) is part o
 
 - Taking a new, ill-defined problem (agentic-payment fraud) and building a **working,
   layered system** from first principles.
+- Implementing the **cryptographic primitive** at the base of agent payments — a signed,
+  verifiable mandate, the same idea AP2 standardises.
 - **Honest evaluation** — red-teaming your own defence and reporting what gets through.
 - Applying **fraud-domain expertise** (behavioural baselines, velocity, novelty) to a
   problem with *no training data yet*, using unsupervised ML that needs only normal behaviour.
