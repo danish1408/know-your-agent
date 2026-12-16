@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-anomaly%20detection-green)
-![cryptography](https://img.shields.io/badge/cryptography-Ed25519%20mandates-blue)
+![cryptography](https://img.shields.io/badge/cryptography-Ed25519%20identity-blue)
 ![Tested](https://img.shields.io/badge/all%20scripts-runnable-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)
 
@@ -24,13 +24,14 @@ honest-evaluation discipline, applied to the new problem of *agentic* payments.
 
 ## Why this matters
 
-Agent-initiated payments are arriving fast (Meta's Muse and the card networks' agentic
-protocols are early examples). The IMF has noted that *"traditional fraud models rely on
-human behavioural patterns, which become ineffective when transactions are initiated by
-autonomous agents."* That is the gap this project explores: a control that works when
-the actor is software, by binding every payment to a **mandate** — a scoped grant of
-authority (which categories, which payees, how much, how often) — and refusing anything
-outside it, even when the agent itself has been hijacked.
+Agent-initiated payments are arriving fast (Meta's Muse, Google's Agent Payments
+Protocol (AP2), and the card networks' agentic protocols are early examples). The IMF
+has noted that *"traditional fraud models rely on human behavioural patterns, which
+become ineffective when transactions are initiated by autonomous agents."* That is the
+gap this project explores: a control that works when the actor is software, by binding
+every payment to a **mandate** — a scoped grant of authority (which categories, which
+payees, how much, how often) — and refusing anything outside it, even when the agent
+itself has been hijacked.
 
 The guard sits **outside** the agent, between it and the payment rail — so it holds even
 when the agent's reasoning is fooled. You cannot stop the brain being tricked; you *can*
@@ -43,7 +44,9 @@ stop the tricked brain from moving money outside its mandate.
 | File | What it shows |
 |---|---|
 | `toy_agent.py` | A minimal AI agent: goal → **think / act / observe** loop. The thing the guard protects. |
-| `mandate.py` | **The mandate as a real signed credential** (Ed25519). The scoped authority is cryptographically signed by the user, so a hijacked agent cannot raise its own limits — changing any field breaks the signature. This is the tamper-evident version of the plain object `slice1` uses, and the same idea AP2 standardises as a *verifiable digital credential*. |
+| `mandate.py` | **The mandate as a real signed credential** (Ed25519). The scoped authority is cryptographically signed by the user, so a hijacked agent cannot raise its own limits — changing any field breaks the signature. The same idea AP2 standardises as a *verifiable digital credential*. |
+| `agent_identity.py` | **Agent identity — proof of possession.** The agent holds its own keypair and must sign a fresh challenge to prove it. A *stolen* mandate is useless without the agent's private key, and a captured proof can't be replayed. Identity is key possession, not a name. |
+| `agent_registry.py` | **Know Your Agent registry.** A universal ID derived from the agent's key, plus governance — status / **revocation**, allowed functions — and a behavioural profile. Lets you kill a compromised agent even though its key still signs, and scores context (transaction signals strong, IP/geo soft). Builds on `agent_identity.py`. |
 | `slice1_mandate_guard.py` | **Mandate + scope guard.** Deterministic checks (identity, category, payee, per-payment cap, budget) → **approve / step-up / block**, with a reason. |
 | `slice2_hijack_and_guard.py` | A **prompt-injection hijack**: a poisoned web page talks the agent into paying a scammer. Run with the guard off (money lost) vs on (blocked). |
 | `slice2_redteam_harness.py` | A **battery of attacks + legitimate traffic**, scored honestly — including attacks the scope guard *cannot* catch. |
@@ -51,8 +54,10 @@ stop the tricked brain from moving money outside its mandate.
 | `slice4_synthetic_and_model.py` | An **unsupervised ML anomaly model** trained on *normal* payments only — detecting fraud with **no fraud labels and no real attack data**. |
 
 ```bash
-pip install -r requirements.txt     # mandate.py needs `cryptography`; the ML slices need numpy + scikit-learn
+pip install -r requirements.txt     # cryptography (mandate/identity/registry) + numpy & scikit-learn (ML slices)
 python mandate.py                     # the signed mandate: tamper / forgery / expiry all rejected
+python agent_identity.py              # proof of possession: a stolen mandate and a replay are rejected
+python agent_registry.py              # universal ID, revocation, and behavioural context
 python slice2_redteam_harness.py      # the honest baseline scorecard
 python slice3_risk_guard.py           # before/after with the risk layer
 python slice4_synthetic_and_model.py  # ML on synthetic data
@@ -79,6 +84,39 @@ a single field. Any change breaks the signature.
 The signature establishes **integrity** (nothing was changed) and **issuer identity** (the
 real user granted it) at once. This is the object the scope guard (`slice1`) should verify
 *first*, before any of its checks run.
+
+### Know Your Agent — identity & governance (`agent_identity.py`, `agent_registry.py`)
+
+`mandate.py` proves the *mandate* is genuine; it does **not** prove the *agent presenting
+it* is the one it was issued to — a stolen signed mandate would still verify. These two
+files close that gap.
+
+`agent_identity.py` gives the agent its own keypair and makes it prove possession by
+signing a fresh challenge from the guard (challenge–response):
+
+| Scenario | Result |
+|---|---|
+| Genuine agent answers a fresh challenge | ✅ approved |
+| Thief replays a **stolen mandate** (no private key) | ❌ proof of possession fails |
+| Captured (challenge, proof) replayed | ❌ rejected — challenges are single-use |
+
+`agent_registry.py` adds a directory keyed by a **universal ID** — a fingerprint of the
+agent's public key, so you can't claim an ID you don't hold the key for — with governance
+and a behavioural profile on top:
+
+| Scenario | Result |
+|---|---|
+| Known, active, in-pattern request | ✅ approved |
+| Agent **revoked** (its key still signs) | ❌ blocked by the registry |
+| Stolen key run from a residential IP abroad (impossible travel) | ❌ blocked on context risk |
+| Benign cloud-region migration | ✅ approved — network signals are low-weight |
+| Function outside the agent's allowed set | ❌ blocked (least agency) |
+
+**Revocation** and the **stolen-key catch** are the two things cryptography alone cannot
+do; the benign-migration pass shows the design does not over-block. The split is deliberate:
+the **key** proves *who* the agent is (hard); **transaction behaviour** proves it is acting
+normally (strong); **IP / geo** are a low-weight backstop for a stolen key (soft — cloud
+agents make them noisy), never identity.
 
 ### Slice 2 — red-team the deterministic guard
 
@@ -129,8 +167,9 @@ general anomaly model dilutes a single off-axis signal.
 
 No single technique catches everything, and that is the architecture, not a failure:
 
-- **Cryptographic primitives** own *authenticity and integrity* — a signed mandate proves
-  who granted the authority and that it was not altered (`mandate.py`).
+- **Cryptographic identity & governance** own *who the agent is, and whether it is still
+  trusted* — a signed mandate, agent proof-of-possession, and a revocable registry
+  (`mandate.py`, `agent_identity.py`, `agent_registry.py`).
 - **Deterministic rules** own the *exact and countable* — scope, caps, identity,
   duplicates, velocity. Cheap, provable, explainable (what a regulator wants first).
 - **ML anomaly detection** owns the *fuzzy and behavioural* — amount-vs-baseline, novelty
@@ -149,11 +188,14 @@ These are **complementary layers**, not competitors. Knowing *when not to use ML
 - **The attacks in slice 4 are synthetic** — patterns I chose — so the model proves the
   *machinery* works, not robustness to novel real-world attacks. Real agent telemetry is the
   asset that only accumulates in production.
-- **The mandate is signed, but the agent is not yet.** `mandate.py` proves the *mandate* is
-  genuine and unaltered, but not that the agent *presenting* it is the subject it names — a
-  stolen signed mandate would still verify. Closing that needs **agent identity with
-  proof-of-possession** (the agent holds its own key and proves it), plus persistence, many
-  agents/mandates, and an **agent registry** to check against. That is the next layer.
+- **Identity and a registry now exist, but both are single-node and in-memory.**
+  `agent_identity.py` closes the stolen-mandate gap with proof of possession, and
+  `agent_registry.py` adds a universal ID, revocation and allowed-functions. A production
+  system needs a *persistent, shared* agent registry — and ideally a trust / revocation list
+  other parties can check — not an in-process dictionary.
+- **The behavioural profile is only as good as its telemetry.** The registry ships a baseline
+  plus a scoring hook; the real signal (per-agent payee / amount / velocity norms) only
+  accumulates from production traffic.
 - The `risk_score()` function is deliberately simple statistics — it is the slot where a
   trained model drops in (slice 4 is the first step).
 
@@ -163,8 +205,9 @@ These are **complementary layers**, not competitors. Knowing *when not to use ML
 
 - Taking a new, ill-defined problem (agentic-payment fraud) and building a **working,
   layered system** from first principles.
-- Implementing the **cryptographic primitive** at the base of agent payments — a signed,
-  verifiable mandate, the same idea AP2 standardises.
+- Building the full **Know Your Agent identity stack** from primitives — a signed mandate,
+  agent proof-of-possession, and a revocable registry — the controls AP2 and the emerging
+  agentic-payment standards imply.
 - **Honest evaluation** — red-teaming your own defence and reporting what gets through.
 - Applying **fraud-domain expertise** (behavioural baselines, velocity, novelty) to a
   problem with *no training data yet*, using unsupervised ML that needs only normal behaviour.
